@@ -1,0 +1,147 @@
+{
+  "format_version": 1,
+  "drift_version": "0.1.0",
+  "environment": "dev",
+  "created_at": "2026-01-15T08:00:00Z",
+  "sha256": "",
+  "schema": {
+    "engine": "mssql",
+    "database_name": "app_orders_dev",
+    "inspected_at": "2026-01-15T08:00:00Z",
+    "tables": [
+      {
+        "schema": "dbo",
+        "name": "TB_ORDER",
+        "columns": [
+          {
+            "name": "ORDER_ID",
+            "ordinal": 1,
+            "data_type": "bigint",
+            "max_length": 8,
+            "precision": 19,
+            "scale": 0,
+            "nullable": false,
+            "default_value": null,
+            "is_identity": true
+          },
+          {
+            "name": "PART_NO",
+            "ordinal": 2,
+            "data_type": "nvarchar",
+            "max_length": 64,
+            "precision": 0,
+            "scale": 0,
+            "nullable": false,
+            "default_value": null,
+            "is_identity": false
+          },
+          {
+            "name": "QTY",
+            "ordinal": 3,
+            "data_type": "decimal",
+            "max_length": 9,
+            "precision": 18,
+            "scale": 2,
+            "nullable": false,
+            "default_value": "((0))",
+            "is_identity": false
+          },
+          {
+            "name": "STATUS",
+            "ordinal": 4,
+            "data_type": "varchar",
+            "max_length": 20,
+            "precision": 0,
+            "scale": 0,
+            "nullable": false,
+            "default_value": "('NEW')",
+            "is_identity": false
+          }
+        ],
+        "primary_key": {
+          "name": "PK_TB_ORDER",
+          "columns": ["ORDER_ID"]
+        },
+        "foreign_keys": [],
+        "constraints": []
+      },
+      {
+        "schema": "dbo",
+        "name": "TB_PART",
+        "columns": [
+          {
+            "name": "PART_NO",
+            "ordinal": 1,
+            "data_type": "nvarchar",
+            "max_length": 64,
+            "precision": 0,
+            "scale": 0,
+            "nullable": false,
+            "default_value": null,
+            "is_identity": false
+          },
+          {
+            "name": "PART_NAME",
+            "ordinal": 2,
+            "data_type": "nvarchar",
+            "max_length": 200,
+            "precision": 0,
+            "scale": 0,
+            "nullable": false,
+            "default_value": null,
+            "is_identity": false
+          }
+        ],
+        "primary_key": {
+          "name": "PK_TB_PART",
+          "columns": ["PART_NO"]
+        },
+        "foreign_keys": [],
+        "constraints": []
+      }
+    ],
+    "indexes": [
+      {
+        "schema": "dbo",
+        "table_name": "TB_ORDER",
+        "name": "IX_ORDER_STATUS",
+        "is_unique": false,
+        "is_clustered": false,
+        "key_columns": [
+          { "name": "STATUS", "descending": false }
+        ],
+        "included_columns": ["PART_NO", "QTY"],
+        "filter_definition": null
+      }
+    ],
+    "procedures": [
+      {
+        "schema": "dbo",
+        "name": "SP_REGISTER_ORDER",
+        "definition": "CREATE PROCEDURE dbo.SP_REGISTER_ORDER\nAS\nBEGIN\n    SET NOCOUNT ON;\n    SELECT o.ORDER_ID, o.QTY, p.PART_NAME\n    FROM dbo.TB_ORDER o\n    LEFT JOIN dbo.TB_PART p ON o.PART_NO = p.PART_NO\n    WHERE o.STATUS = 'NEW';\nEND",
+        "definition_accessible": true,
+        "options": {}
+      },
+      {
+        "schema": "dbo",
+        "name": "SP_PROCESS_ORDER",
+        "definition": "CREATE PROCEDURE dbo.SP_PROCESS_ORDER\n    @OrderId BIGINT\nAS\nBEGIN\n    SET NOCOUNT ON;\n    UPDATE dbo.TB_ORDER\n    SET STATUS = 'PROCESSED'\n    WHERE ORDER_ID = @OrderId AND STATUS = 'NEW';\nEND",
+        "definition_accessible": true,
+        "options": {}
+      }
+    ],
+    "views": [
+      {
+        "schema": "dbo",
+        "name": "VW_ORDER_SUMMARY",
+        "definition": "CREATE VIEW dbo.VW_ORDER_SUMMARY AS SELECT STATUS, COUNT(*) AS ORDER_COUNT FROM dbo.TB_ORDER GROUP BY STATUS;",
+        "definition_accessible": true,
+        "options": {}
+      }
+    ],
+    "functions": [],
+    "triggers": [],
+    "sequences": [],
+    "warnings": []
+  }
+}

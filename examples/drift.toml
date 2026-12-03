@@ -1,0 +1,39 @@
+[project]
+name = "sample-logistics"
+
+[environments.dev]
+driver = "mssql"
+url_env = "DRIFT_DEV_URL"
+protected = false
+
+[environments.qas]
+driver = "mssql"
+url_env = "DRIFT_QAS_URL"
+protected = false
+
+[environments.prod]
+driver = "mssql"
+url_env = "DRIFT_PROD_URL"
+protected = true
+
+[diff]
+ignore_whitespace = true
+ignore_comments = false
+ignore_object_modified_date = true
+
+[safety]
+read_only = true
+allow_destructive = false
+allow_production_apply = false
+query_timeout_seconds = 60
+verify_tls = true
+
+[data]
+batch_size = 10000
+include_values_in_report = false
+
+# Optional: map intentional environment-specific names so they are not flagged as drift.
+# Original definitions are always preserved for auditability.
+[mappings.dev_to_prod]
+"APP_DB_DEV" = "APP_DB_PROD"
+"LINKED_SRV_DEV" = "LINKED_SRV_PROD"

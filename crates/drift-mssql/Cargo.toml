@@ -1,0 +1,15 @@
+[package]
+name = "drift-mssql"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+drift-core = { path = "../drift-core" }
+tiberius.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
