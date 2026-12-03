@@ -14,6 +14,7 @@ jobs:
     name: Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
@@ -22,5 +23,12 @@ jobs:
       - name: Run cargo test
         run: cargo test --workspace
       - name: Verify offline CLI diff
+        shell: bash
         run: |
-          cargo run --bin drift -- diff tests/fixtures/dev_snapshot.json tests/fixtures/prod_snapshot.json || test $? -eq 2
+          set +e
+          cargo run --bin drift -- diff tests/fixtures/dev_snapshot.json tests/fixtures/prod_snapshot.json
+          status=$?
+          if [ "$status" -ne 2 ]; then
+            echo "Expected exit code 2 (differences detected), got $status"
+            exit 1
+          fi
