@@ -279,24 +279,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "digest"
-version = "0.10.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
-dependencies = [
- "block-buffer",
- "crypto-common",
-]
-
-[[package]]
-name = "drift-cli"
+name = "dbdrift"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
  "colored",
- "drift-core",
- "drift-mssql",
+ "dbdrift-core",
+ "dbdrift-mssql",
  "serde_json",
  "similar",
  "tokio",
@@ -305,7 +295,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "drift-core"
+name = "dbdrift-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -320,17 +310,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "drift-mssql"
+name = "dbdrift-mssql"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "drift-core",
+ "dbdrift-core",
  "tiberius",
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "digest"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
+dependencies = [
+ "block-buffer",
+ "crypto-common",
 ]
 
 [[package]]

@@ -1,0 +1,22 @@
+[package]
+name = "dbdrift-mssql"
+description = "Read-only Microsoft SQL Server schema and programmable object inspector for Drift (dbdrift)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["mssql", "sqlserver", "database", "schema", "diff"]
+categories = ["database", "development-tools"]
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+dbdrift-core = { version = "0.1.0", path = "../dbdrift-core" }
+tiberius.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true

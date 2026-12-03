@@ -1,9 +1,9 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use chrono::Utc;
-use drift_core::adapter::{ConnectionStatus, DatabaseInspector};
-use drift_core::config::SafetyPolicy;
-use drift_core::model::{
+use dbdrift_core::adapter::{ConnectionStatus, DatabaseInspector};
+use dbdrift_core::config::SafetyPolicy;
+use dbdrift_core::model::{
     ColumnDef, ConstraintDef, DatabaseEngine, DatabaseSchema, ForeignKeyDef, IndexColumn, IndexDef,
     PrimaryKeyDef, ProgrammableObject, SequenceDef, TableDef, TriggerDef,
 };

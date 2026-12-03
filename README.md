@@ -12,6 +12,16 @@ Drift is a lightweight, open-source, local-first database engineering toolkit wr
 - **Stored procedure & schema focused**: Conservative SQL normalization separates formatting noise from behavioral SQL changes, with explicit environment mapping for intentional cross-environment differences.
 - **Offline snapshots**: Capture schema snapshots and diff them offline or in CI/CD pipelines.
 
+## Installation
+
+```bash
+# From crates.io (once published)
+cargo install dbdrift
+
+# Or directly from GitHub
+cargo install --git https://github.com/arsyadal/drift dbdrift
+```
+
 ## Quick Start
 
 ```bash
@@ -64,9 +74,9 @@ cargo run -- plan tests/fixtures/dev_snapshot.json tests/fixtures/prod_snapshot.
 drift/
 ├── Cargo.toml
 ├── crates/
-│   ├── drift-core/    # Domain model, config, SQL normalizer, diff engine, planner, reports
-│   ├── drift-mssql/   # SQL Server read-only metadata inspector (Tiberius / TDS)
-│   └── drift-cli/     # Clap CLI, terminal renderer, JSON exporter
+│   ├── dbdrift-core/    # Domain model, config, SQL normalizer, diff engine, planner, reports
+│   ├── dbdrift-mssql/   # SQL Server read-only metadata inspector (Tiberius / TDS)
+│   └── dbdrift-cli/     # `dbdrift` crate (binary `drift`), terminal renderer, JSON exporter
 ├── docs/
 │   ├── PRD.md         # Product Requirements Document (v0.1)
 │   ├── architecture.md

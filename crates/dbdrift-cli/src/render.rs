@@ -1,7 +1,7 @@
 use colored::Colorize;
-use drift_core::diff::{DiffReport, DiffStatus};
-use drift_core::model::DatabaseSchema;
-use drift_core::planner::{DeploymentPlan, RiskLevel};
+use dbdrift_core::diff::{DiffReport, DiffStatus};
+use dbdrift_core::model::DatabaseSchema;
+use dbdrift_core::planner::{DeploymentPlan, RiskLevel};
 use similar::{ChangeTag, TextDiff};
 
 pub fn render_diff_terminal(report: &DiffReport, show_sql: bool) {

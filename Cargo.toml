@@ -1,17 +1,18 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/drift-core",
-    "crates/drift-mssql",
-    "crates/drift-cli",
+    "crates/dbdrift-core",
+    "crates/dbdrift-mssql",
+    "crates/dbdrift-cli",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-authors = ["Drift Contributors"]
+authors = ["Arsyad Al <https://github.com/arsyadal>"]
 repository = "https://github.com/arsyadal/drift"
+homepage = "https://github.com/arsyadal/drift"
 
 [workspace.dependencies]
 anyhow = "1.0"
