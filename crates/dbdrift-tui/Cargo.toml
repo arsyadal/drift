@@ -1,0 +1,19 @@
+[package]
+name = "dbdrift-tui"
+description = "Interactive Ratatui terminal UI with side-by-side SQL diff, search, and status filtering for Drift (dbdrift)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["database", "tui", "ratatui", "diff", "cli"]
+categories = ["command-line-utilities", "database"]
+
+[dependencies]
+anyhow.workspace = true
+crossterm.workspace = true
+dbdrift-core = { version = "0.2.0", path = "../dbdrift-core" }
+ratatui.workspace = true
+similar.workspace = true

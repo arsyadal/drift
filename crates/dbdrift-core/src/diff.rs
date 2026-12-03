@@ -1,6 +1,7 @@
 use crate::config::DiffPolicy;
 use crate::model::{
-    DatabaseSchema, IndexDef, ObjectKind, ProgrammableObject, SequenceDef, TableDef, TriggerDef,
+    AgentJobDef, DatabaseSchema, IndexDef, ObjectKind, ProgrammableObject, SequenceDef, TableDef,
+    TriggerDef,
 };
 use crate::normalizer::normalize_sql;
 use crate::DRIFT_VERSION;
@@ -35,7 +36,11 @@ pub struct ObjectDiff {
 
 impl ObjectDiff {
     pub fn qualified_name(&self) -> String {
-        format!("{}.{}", self.schema, self.name)
+        if self.schema.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}.{}", self.schema, self.name)
+        }
     }
 }
 
@@ -132,6 +137,9 @@ pub fn compare_schemas(
     if include(ObjectKind::Sequence) {
         diff_sequences(&source.sequences, &target.sequences, &mut objects);
     }
+    if include(ObjectKind::AgentJob) {
+        diff_agent_jobs(&source.agent_jobs, &target.agent_jobs, policy, mappings, &mut objects);
+    }
 
     // Deterministic ordering
     objects.sort_by(|a, b| {
@@ -166,6 +174,30 @@ pub fn compare_schemas(
     }
 }
 
+fn format_table_summary(t: &TableDef) -> String {
+    let mut lines = vec![format!("TABLE {}.{} (", t.schema, t.name)];
+    for col in &t.columns {
+        let null_str = if col.nullable { "NULL" } else { "NOT NULL" };
+        let id_str = if col.is_identity { " IDENTITY" } else { "" };
+        lines.push(format!("    {} {} {}{}", col.name, col.data_type, null_str, id_str));
+    }
+    if let Some(pk) = &t.primary_key {
+        lines.push(format!("    PRIMARY KEY {} ({})", pk.name, pk.columns.join(", ")));
+    }
+    for fk in &t.foreign_keys {
+        lines.push(format!(
+            "    FOREIGN KEY {} ({}) -> {}.{} ({})",
+            fk.name,
+            fk.columns.join(", "),
+            fk.referenced_schema,
+            fk.referenced_table,
+            fk.referenced_columns.join(", ")
+        ));
+    }
+    lines.push(");".to_string());
+    lines.join("\n")
+}
+
 fn diff_tables(source: &[TableDef], target: &[TableDef], out: &mut Vec<ObjectDiff>) {
     let src_map: BTreeMap<(&str, &str), &TableDef> = source
         .iter()
@@ -181,24 +213,24 @@ fn diff_tables(source: &[TableDef], target: &[TableDef], out: &mut Vec<ObjectDif
     for key in keys {
         let (schema, name) = key;
         match (src_map.get(&key), tgt_map.get(&key)) {
-            (Some(_), None) => out.push(ObjectDiff {
+            (Some(src), None) => out.push(ObjectDiff {
                 kind: ObjectKind::Table,
                 schema: schema.to_string(),
                 name: name.to_string(),
                 status: DiffStatus::Added,
                 details: vec!["Table exists in source only".to_string()],
-                source_sql: None,
+                source_sql: Some(format_table_summary(src)),
                 target_sql: None,
                 reason: None,
             }),
-            (None, Some(_)) => out.push(ObjectDiff {
+            (None, Some(tgt)) => out.push(ObjectDiff {
                 kind: ObjectKind::Table,
                 schema: schema.to_string(),
                 name: name.to_string(),
                 status: DiffStatus::Removed,
                 details: vec!["Table exists in target only".to_string()],
                 source_sql: None,
-                target_sql: None,
+                target_sql: Some(format_table_summary(tgt)),
                 reason: None,
             }),
             (Some(src), Some(tgt)) => {
@@ -214,8 +246,16 @@ fn diff_tables(source: &[TableDef], target: &[TableDef], out: &mut Vec<ObjectDif
                     name: name.to_string(),
                     status,
                     details,
-                    source_sql: None,
-                    target_sql: None,
+                    source_sql: if status == DiffStatus::Modified {
+                        Some(format_table_summary(src))
+                    } else {
+                        None
+                    },
+                    target_sql: if status == DiffStatus::Modified {
+                        Some(format_table_summary(tgt))
+                    } else {
+                        None
+                    },
                     reason: None,
                 });
             }
@@ -447,7 +487,18 @@ fn diff_programmables(
                 let src_norm = normalize_sql(src_raw, policy, mappings);
                 let tgt_norm = normalize_sql(tgt_raw, policy, &BTreeMap::new());
 
-                if src_norm == tgt_norm && src.options == tgt.options {
+                let mut details = Vec::new();
+                if src_norm != tgt_norm {
+                    details.push("SQL definition differs".to_string());
+                }
+                if src.parameters != tgt.parameters {
+                    details.push("Parameter signature differs".to_string());
+                }
+                if src.options != tgt.options {
+                    details.push("Object options differ (e.g., ANSI_NULLS / QUOTED_IDENTIFIER)".to_string());
+                }
+
+                if details.is_empty() {
                     out.push(ObjectDiff {
                         kind,
                         schema: schema.to_string(),
@@ -459,13 +510,6 @@ fn diff_programmables(
                         reason: None,
                     });
                 } else {
-                    let mut details = Vec::new();
-                    if src_norm != tgt_norm {
-                        details.push("SQL definition differs".to_string());
-                    }
-                    if src.options != tgt.options {
-                        details.push("Object options differ".to_string());
-                    }
                     out.push(ObjectDiff {
                         kind,
                         schema: schema.to_string(),
@@ -547,7 +591,8 @@ fn diff_triggers(
                 if src.is_instead_of != tgt.is_instead_of {
                     details.push("Trigger type (AFTER vs INSTEAD OF) differs".to_string());
                 }
-                let src_norm = normalize_sql(src.definition.as_deref().unwrap_or(""), policy, mappings);
+                let src_norm =
+                    normalize_sql(src.definition.as_deref().unwrap_or(""), policy, mappings);
                 let tgt_norm = normalize_sql(
                     tgt.definition.as_deref().unwrap_or(""),
                     policy,
@@ -645,6 +690,155 @@ fn diff_sequences(source: &[SequenceDef], target: &[SequenceDef], out: &mut Vec<
     }
 }
 
+fn format_agent_job(job: &AgentJobDef) -> String {
+    let mut lines = vec![
+        format!("JOB: {}", job.name),
+        format!("ENABLED: {}", job.enabled),
+    ];
+    if let Some(desc) = &job.description {
+        lines.push(format!("DESCRIPTION: {desc}"));
+    }
+    for step in &job.steps {
+        lines.push(format!(
+            "STEP {} [{}] ({} @ {}): {}",
+            step.step_id,
+            step.step_name,
+            step.subsystem,
+            step.database_name.as_deref().unwrap_or("default"),
+            step.command
+        ));
+    }
+    for sched in &job.schedules {
+        lines.push(format!(
+            "SCHEDULE [{}] enabled={} freq_type={} interval={} start={}",
+            sched.name, sched.enabled, sched.freq_type, sched.freq_interval, sched.active_start_time
+        ));
+    }
+    lines.join("\n")
+}
+
+fn diff_agent_jobs(
+    source: &[AgentJobDef],
+    target: &[AgentJobDef],
+    policy: &DiffPolicy,
+    mappings: &BTreeMap<String, String>,
+    out: &mut Vec<ObjectDiff>,
+) {
+    let src_map: BTreeMap<&str, &AgentJobDef> = source.iter().map(|j| (j.name.as_str(), j)).collect();
+    let tgt_map: BTreeMap<&str, &AgentJobDef> = target.iter().map(|j| (j.name.as_str(), j)).collect();
+    let keys: BTreeSet<&str> = src_map.keys().chain(tgt_map.keys()).copied().collect();
+
+    for name in keys {
+        match (src_map.get(name), tgt_map.get(name)) {
+            (Some(src), None) => out.push(ObjectDiff {
+                kind: ObjectKind::AgentJob,
+                schema: "msdb".to_string(),
+                name: name.to_string(),
+                status: if src.accessible {
+                    DiffStatus::Added
+                } else {
+                    DiffStatus::Unknown
+                },
+                details: vec!["SQL Agent job exists in source only".to_string()],
+                source_sql: Some(format_agent_job(src)),
+                target_sql: None,
+                reason: if src.accessible {
+                    None
+                } else {
+                    Some("Insufficient msdb permissions to read job metadata".to_string())
+                },
+            }),
+            (None, Some(tgt)) => out.push(ObjectDiff {
+                kind: ObjectKind::AgentJob,
+                schema: "msdb".to_string(),
+                name: name.to_string(),
+                status: if tgt.accessible {
+                    DiffStatus::Removed
+                } else {
+                    DiffStatus::Unknown
+                },
+                details: vec!["SQL Agent job exists in target only".to_string()],
+                source_sql: None,
+                target_sql: Some(format_agent_job(tgt)),
+                reason: if tgt.accessible {
+                    None
+                } else {
+                    Some("Insufficient msdb permissions to read job metadata".to_string())
+                },
+            }),
+            (Some(src), Some(tgt)) => {
+                if !src.accessible || !tgt.accessible {
+                    out.push(ObjectDiff {
+                        kind: ObjectKind::AgentJob,
+                        schema: "msdb".to_string(),
+                        name: name.to_string(),
+                        status: DiffStatus::Unknown,
+                        details: vec![],
+                        source_sql: None,
+                        target_sql: None,
+                        reason: Some("Insufficient msdb permissions to inspect job".to_string()),
+                    });
+                    continue;
+                }
+                let mut details = Vec::new();
+                if src.enabled != tgt.enabled {
+                    details.push(format!(
+                        "Enabled state differs (target={}, source={})",
+                        tgt.enabled, src.enabled
+                    ));
+                }
+                if src.steps.len() != tgt.steps.len() {
+                    details.push(format!(
+                        "Step count differs (target={}, source={})",
+                        tgt.steps.len(),
+                        src.steps.len()
+                    ));
+                } else {
+                    for (ss, ts) in src.steps.iter().zip(tgt.steps.iter()) {
+                        let sn = normalize_sql(&ss.command, policy, mappings);
+                        let tn = normalize_sql(&ts.command, policy, &BTreeMap::new());
+                        if ss.step_name != ts.step_name
+                            || ss.subsystem != ts.subsystem
+                            || ss.database_name != ts.database_name
+                            || sn != tn
+                        {
+                            details.push(format!("Job step {} ({}) differs", ss.step_id, ss.step_name));
+                        }
+                    }
+                }
+                if src.schedules != tgt.schedules {
+                    details.push("Job schedule configuration differs".to_string());
+                }
+
+                let status = if details.is_empty() {
+                    DiffStatus::Identical
+                } else {
+                    DiffStatus::Modified
+                };
+                out.push(ObjectDiff {
+                    kind: ObjectKind::AgentJob,
+                    schema: "msdb".to_string(),
+                    name: name.to_string(),
+                    status,
+                    details,
+                    source_sql: if status == DiffStatus::Modified {
+                        Some(format_agent_job(src))
+                    } else {
+                        None
+                    },
+                    target_sql: if status == DiffStatus::Modified {
+                        Some(format_agent_job(tgt))
+                    } else {
+                        None
+                    },
+                    reason: None,
+                });
+            }
+            (None, None) => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,6 +854,7 @@ mod tests {
             name: "SP_SECRET".into(),
             definition: None,
             definition_accessible: false,
+            parameters: vec![],
             options: BTreeMap::new(),
         });
         tgt.procedures.push(ProgrammableObject {
@@ -667,6 +862,7 @@ mod tests {
             name: "SP_SECRET".into(),
             definition: None,
             definition_accessible: false,
+            parameters: vec![],
             options: BTreeMap::new(),
         });
 

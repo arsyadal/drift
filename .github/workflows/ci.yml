@@ -20,15 +20,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run cargo test
+      - name: Run workspace unit & integration tests
         run: cargo test --workspace
-      - name: Verify offline CLI diff
+      - name: Verify offline CLI workflows (schema diff, plan SQL, data diff, export)
         shell: bash
         run: |
           set +e
           cargo run --bin drift -- diff tests/fixtures/dev_snapshot.json tests/fixtures/prod_snapshot.json
           status=$?
           if [ "$status" -ne 2 ]; then
-            echo "Expected exit code 2 (differences detected), got $status"
+            echo "Expected exit code 2 from schema diff, got $status"
             exit 1
           fi
+
+          cargo run --bin drift -- plan tests/fixtures/dev_snapshot.json tests/fixtures/prod_snapshot.json --sql sync.sql --rollback rollback.sql
+          status=$?
+          if [ "$status" -ne 2 ]; then
+            echo "Expected exit code 2 from plan (blocked DROP), got $status"
+            exit 1
+          fi
+
+          cargo run --bin drift -- data diff tests/fixtures/dev_data.json tests/fixtures/prod_data.json --table dbo.TB_M_PART --key PART_NO --exclude UPDATED_AT
+          status=$?
+          if [ "$status" -ne 2 ]; then
+            echo "Expected exit code 2 from data diff, got $status"
+            exit 1
+          fi
+
+          set -e
+          cargo run --bin drift -- export tests/fixtures/dev_snapshot.json tests/fixtures/prod_snapshot.json --format html --output report.html
+          cargo run --bin drift -- export tests/fixtures/dev_snapshot.json tests/fixtures/prod_snapshot.json --format markdown --output report.md
+          test -s sync.sql && test -s rollback.sql && test -s report.html && test -s report.md

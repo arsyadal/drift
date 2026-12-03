@@ -1,0 +1,22 @@
+[package]
+name = "dbdrift-data"
+description = "Memory-bounded, streaming chunked row comparison and deterministic SHA-256 hashing engine for Drift (dbdrift)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["database", "data-diff", "hashing", "streaming", "sql"]
+categories = ["database", "development-tools"]
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+dbdrift-core = { version = "0.2.0", path = "../dbdrift-core" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

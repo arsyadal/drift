@@ -2,6 +2,7 @@ use colored::Colorize;
 use dbdrift_core::diff::{DiffReport, DiffStatus};
 use dbdrift_core::model::DatabaseSchema;
 use dbdrift_core::planner::{DeploymentPlan, RiskLevel};
+use dbdrift_data::{DataDiffReport, RowDiffKind};
 use similar::{ChangeTag, TextDiff};
 
 pub fn render_diff_terminal(report: &DiffReport, show_sql: bool) {
@@ -125,6 +126,7 @@ pub fn render_inspect_terminal(env_name: &str, schema: &DatabaseSchema) {
     println!("  Functions:   {}", schema.functions.len());
     println!("  Triggers:    {}", schema.triggers.len());
     println!("  Sequences:   {}", schema.sequences.len());
+    println!("  Agent Jobs:  {}", schema.agent_jobs.len());
     println!("  Total:       {}", schema.total_objects().to_string().bold());
     for warning in &schema.warnings {
         println!();
@@ -147,6 +149,10 @@ pub fn render_plan_terminal(plan: &DeploymentPlan) {
     );
     println!();
 
+    for w in &plan.cycle_warnings {
+        println!("{} {}", "WARN".yellow().bold(), w);
+    }
+
     if plan.operations.is_empty() {
         println!("{}", "No operations planned. Target matches source.".green());
         return;
@@ -159,8 +165,15 @@ pub fn render_plan_terminal(plan: &DeploymentPlan) {
             RiskLevel::High => "HIGH   ".red().bold(),
             RiskLevel::Blocked => "BLOCKED".on_red().white().bold(),
         };
-        println!("  {}  {}", risk, op.action.bold());
-        println!("           {}", op.reason.dimmed());
+        println!("  [{:02}] {}  {}", op.order, risk, op.action.bold());
+        println!("                {}", op.reason.dimmed());
+        if !op.depends_on.is_empty() {
+            println!(
+                "                {} {}",
+                "depends on:".dimmed(),
+                op.depends_on.join(", ").dimmed()
+            );
+        }
     }
 
     println!();
@@ -170,4 +183,71 @@ pub fn render_plan_terminal(plan: &DeploymentPlan) {
         plan.blocked_count.to_string().bold()
     );
     println!("{}", plan.disclaimer.dimmed());
+}
+
+pub fn render_data_diff_terminal(report: &DataDiffReport) {
+    println!();
+    println!("{} — Data Diff", "Drift".bold());
+    println!("{:<14}{}", "Table".dimmed(), report.table.bold());
+    println!(
+        "{:<14}{} ({} rows) -> {} ({} rows)",
+        "Comparison".dimmed(),
+        report.source.bold(),
+        report.summary.source_rows,
+        report.target.bold(),
+        report.summary.target_rows
+    );
+    println!(
+        "{:<14}{}",
+        "Key(s)".dimmed(),
+        report.key_columns.join(", ")
+    );
+    println!("{:<14}{:?}", "Consistency".dimmed(), report.consistency);
+    if report.values_redacted {
+        println!(
+            "{:<14}{}",
+            "Privacy".dimmed(),
+            "Row values redacted by default (pass --include-values to display)".cyan()
+        );
+    }
+    println!();
+    println!(
+        "  {} identical   {} modified   {} source-only   {} target-only",
+        format!("={}", report.summary.identical).dimmed(),
+        format!("~{}", report.summary.modified).yellow().bold(),
+        format!("+{}", report.summary.source_only).green().bold(),
+        format!("-{}", report.summary.target_only).red().bold()
+    );
+    println!();
+
+    for entry in &report.differences {
+        let badge = match entry.kind {
+            RowDiffKind::SourceOnly => "SRC ONLY".green().bold(),
+            RowDiffKind::TargetOnly => "TGT ONLY".red().bold(),
+            RowDiffKind::Modified => "MODIFIED".yellow().bold(),
+        };
+        println!("  {}  key=[{}]", badge, entry.key.join(", ").bold());
+        for c in &entry.changed_columns {
+            if let (Some(sv), Some(tv)) = (&c.source_value, &c.target_value) {
+                println!(
+                    "            {}: {} -> {}",
+                    c.column,
+                    tv.as_deref().unwrap_or("NULL").red(),
+                    sv.as_deref().unwrap_or("NULL").green()
+                );
+            } else {
+                println!("            {} {}", c.column, "(value redacted)".dimmed());
+            }
+        }
+    }
+
+    if report.summary.samples_truncated {
+        println!();
+        println!(
+            "{}",
+            "Output truncated to sample limit; full counts are shown in summary.".dimmed()
+        );
+    }
+    println!();
+    println!("{}", "No changes applied.".dimmed());
 }

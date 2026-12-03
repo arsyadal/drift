@@ -1,6 +1,6 @@
 [package]
 name = "dbdrift-mssql"
-description = "Read-only Microsoft SQL Server schema and programmable object inspector for Drift (dbdrift)."
+description = "Read-only Microsoft SQL Server schema, Agent Job, and streaming data inspector for Drift (dbdrift)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,7 +15,8 @@ categories = ["database", "development-tools"]
 anyhow.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
-dbdrift-core = { version = "0.1.0", path = "../dbdrift-core" }
+dbdrift-core = { version = "0.2.0", path = "../dbdrift-core" }
+dbdrift-data = { version = "0.2.0", path = "../dbdrift-data" }
 tiberius.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "dbdrift"
-description = "Drift — local-first, read-only-by-default CLI toolkit for comparing database schemas and stored procedures across environments."
+description = "Drift — local-first, read-only-by-default CLI & TUI toolkit for comparing database schemas, stored procedures, and data across environments."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,8 +19,13 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 colored.workspace = true
-dbdrift-core = { version = "0.1.0", path = "../dbdrift-core" }
-dbdrift-mssql = { version = "0.1.0", path = "../dbdrift-mssql" }
+dbdrift-core = { version = "0.2.0", path = "../dbdrift-core" }
+dbdrift-data = { version = "0.2.0", path = "../dbdrift-data" }
+dbdrift-mssql = { version = "0.2.0", path = "../dbdrift-mssql" }
+dbdrift-mysql = { version = "0.2.0", path = "../dbdrift-mysql" }
+dbdrift-postgres = { version = "0.2.0", path = "../dbdrift-postgres" }
+dbdrift-report = { version = "0.2.0", path = "../dbdrift-report" }
+dbdrift-tui = { version = "0.2.0", path = "../dbdrift-tui" }
 serde_json.workspace = true
 similar.workspace = true
 tokio.workspace = true

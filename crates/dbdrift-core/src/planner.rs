@@ -1,7 +1,9 @@
 use crate::config::SafetyPolicy;
 use crate::diff::{DiffReport, DiffStatus};
-use crate::model::ObjectKind;
+use crate::model::{DatabaseSchema, ObjectKind};
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -14,12 +16,16 @@ pub enum RiskLevel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlannedOperation {
+    pub order: usize,
     pub action: String,
     pub object: String,
     pub kind: ObjectKind,
+    pub status: DiffStatus,
     pub risk: RiskLevel,
     pub reason: String,
     pub blocked: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,27 +37,48 @@ pub struct DeploymentPlan {
     pub operations: Vec<PlannedOperation>,
     pub planned_count: usize,
     pub blocked_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cycle_warnings: Vec<String>,
     pub disclaimer: String,
 }
 
+/// Builds a deployment plan without explicit table dependency metadata (backward-compatible helper).
 pub fn build_plan(report: &DiffReport, safety: &SafetyPolicy) -> DeploymentPlan {
-    let mut operations = Vec::new();
+    build_plan_with_dependencies(report, None, safety)
+}
+
+/// Builds a topologically ordered deployment plan using foreign-key, index, and trigger
+/// dependency relationships from the source schema.
+pub fn build_plan_with_dependencies(
+    report: &DiffReport,
+    source_schema: Option<&DatabaseSchema>,
+    safety: &SafetyPolicy,
+) -> DeploymentPlan {
+    let mut raw_ops: Vec<PlannedOperation> = Vec::new();
+    let dep_map = source_schema
+        .map(extract_dependency_edges)
+        .unwrap_or_default();
 
     for obj in &report.objects {
         let qname = obj.qualified_name();
+        let deps = dep_map.get(&qname).cloned().unwrap_or_default();
+
         match obj.status {
             DiffStatus::Identical => continue,
             DiffStatus::Unknown => {
-                operations.push(PlannedOperation {
+                raw_ops.push(PlannedOperation {
+                    order: 0,
                     action: format!("INSPECT {}", qname),
                     object: qname,
                     kind: obj.kind,
+                    status: obj.status,
                     risk: RiskLevel::Blocked,
                     reason: obj
                         .reason
                         .clone()
                         .unwrap_or_else(|| "Missing metadata or permissions".to_string()),
                     blocked: true,
+                    depends_on: deps,
                 });
             }
             DiffStatus::Added => {
@@ -91,14 +118,23 @@ pub fn build_plan(report: &DiffReport, safety: &SafetyPolicy) -> DeploymentPlan 
                         RiskLevel::Low,
                         "New sequence object".to_string(),
                     ),
+                    ObjectKind::AgentJob => (
+                        format!("CREATE AGENT JOB {}", qname),
+                        RiskLevel::Review,
+                        "SQL Agent job creation requires msdb review and schedule validation"
+                            .to_string(),
+                    ),
                 };
-                operations.push(PlannedOperation {
+                raw_ops.push(PlannedOperation {
+                    order: 0,
                     action,
                     object: qname,
                     kind: obj.kind,
+                    status: obj.status,
                     risk,
                     reason,
                     blocked: false,
+                    depends_on: deps,
                 });
             }
             DiffStatus::Modified => {
@@ -139,14 +175,22 @@ pub fn build_plan(report: &DiffReport, safety: &SafetyPolicy) -> DeploymentPlan 
                         RiskLevel::Review,
                         "Sequence configuration changed".to_string(),
                     ),
+                    ObjectKind::AgentJob => (
+                        format!("ALTER AGENT JOB {}", qname),
+                        RiskLevel::Review,
+                        "SQL Agent job steps or schedules changed".to_string(),
+                    ),
                 };
-                operations.push(PlannedOperation {
+                raw_ops.push(PlannedOperation {
+                    order: 0,
                     action,
                     object: qname,
                     kind: obj.kind,
+                    status: obj.status,
                     risk,
                     reason,
                     blocked: false,
+                    depends_on: deps,
                 });
             }
             DiffStatus::Removed => {
@@ -163,18 +207,22 @@ pub fn build_plan(report: &DiffReport, safety: &SafetyPolicy) -> DeploymentPlan 
                 } else {
                     "Destructive DROP operation; backup required before execution".to_string()
                 };
-                operations.push(PlannedOperation {
+                raw_ops.push(PlannedOperation {
+                    order: 0,
                     action,
                     object: qname,
                     kind: obj.kind,
+                    status: obj.status,
                     risk,
                     reason,
                     blocked: destructive_blocked,
+                    depends_on: deps,
                 });
             }
         }
     }
 
+    let (operations, cycle_warnings) = topological_sort_operations(raw_ops);
     let blocked_count = operations.iter().filter(|op| op.blocked).count();
     let planned_count = operations.len();
 
@@ -186,6 +234,210 @@ pub fn build_plan(report: &DiffReport, safety: &SafetyPolicy) -> DeploymentPlan 
         operations,
         planned_count,
         blocked_count,
-        disclaimer: "Changes have not been executed. Risk classification is preliminary and does not replace dependency validation.".to_string(),
+        cycle_warnings,
+        disclaimer: "Changes have not been executed. Risk classification is preliminary and should be reviewed by a DBA before production deployment.".to_string(),
+    }
+}
+
+fn kind_priority(kind: ObjectKind, status: DiffStatus) -> u8 {
+    // Drops execute last (in reverse dependency order)
+    if status == DiffStatus::Removed {
+        return match kind {
+            ObjectKind::AgentJob => 20,
+            ObjectKind::Trigger => 21,
+            ObjectKind::Procedure => 22,
+            ObjectKind::Function => 23,
+            ObjectKind::View => 24,
+            ObjectKind::Index => 25,
+            ObjectKind::Table => 26,
+            ObjectKind::Sequence => 27,
+        };
+    }
+    match kind {
+        ObjectKind::Sequence => 1,
+        ObjectKind::Table => 2,
+        ObjectKind::Index => 3,
+        ObjectKind::View => 4,
+        ObjectKind::Function => 5,
+        ObjectKind::Procedure => 6,
+        ObjectKind::Trigger => 7,
+        ObjectKind::AgentJob => 8,
+    }
+}
+
+/// Extracts dependency edges `object -> [dependencies that must exist first]`.
+fn extract_dependency_edges(schema: &DatabaseSchema) -> BTreeMap<String, Vec<String>> {
+    let mut edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+    for table in &schema.tables {
+        let qname = table.qualified_name();
+        for fk in &table.foreign_keys {
+            let parent = format!("{}.{}", fk.referenced_schema, fk.referenced_table);
+            if parent != qname {
+                edges.entry(qname.clone()).or_default().insert(parent);
+            }
+        }
+    }
+
+    for idx in &schema.indexes {
+        let idx_qname = format!("{}.{}", idx.schema, idx.name);
+        let tbl_qname = format!("{}.{}", idx.schema, idx.table_name);
+        edges.entry(idx_qname).or_default().insert(tbl_qname);
+    }
+
+    for trig in &schema.triggers {
+        let trig_qname = format!("{}.{}", trig.schema, trig.name);
+        let tbl_qname = format!("{}.{}", trig.schema, trig.table_name);
+        edges.entry(trig_qname).or_default().insert(tbl_qname);
+    }
+
+    edges
+        .into_iter()
+        .map(|(k, v)| (k, v.into_iter().collect()))
+        .collect()
+}
+
+/// Deterministic Kahn's topological sort with priority tie-breaking by object kind & name.
+fn topological_sort_operations(
+    mut ops: Vec<PlannedOperation>,
+) -> (Vec<PlannedOperation>, Vec<String>) {
+    ops.sort_by(|a, b| {
+        (kind_priority(a.kind, a.status), &a.object)
+            .cmp(&(kind_priority(b.kind, b.status), &b.object))
+    });
+
+    let n = ops.len();
+    let name_to_idx: BTreeMap<String, usize> = ops
+        .iter()
+        .enumerate()
+        .map(|(i, op)| (op.object.clone(), i))
+        .collect();
+
+    let mut in_degree = vec![0usize; n];
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+
+    for (i, op) in ops.iter().enumerate() {
+        for dep in &op.depends_on {
+            if let Some(&dep_idx) = name_to_idx.get(dep) {
+                if dep_idx != i && op.status != DiffStatus::Removed {
+                    adj[dep_idx].push(i);
+                    in_degree[i] += 1;
+                }
+            }
+        }
+    }
+
+    let mut ready: BinaryHeap<Reverse<usize>> = (0..n)
+        .filter(|&i| in_degree[i] == 0)
+        .map(Reverse)
+        .collect();
+    let mut ordered_indices = Vec::with_capacity(n);
+
+    while let Some(Reverse(u)) = ready.pop() {
+        ordered_indices.push(u);
+        for &v in &adj[u] {
+            in_degree[v] -= 1;
+            if in_degree[v] == 0 {
+                ready.push(Reverse(v));
+            }
+        }
+    }
+
+    let mut warnings = Vec::new();
+    if ordered_indices.len() < n {
+        warnings.push(
+            "Circular dependency detected among planned operations; manual ordering review required."
+                .to_string(),
+        );
+        for i in 0..n {
+            if !ordered_indices.contains(&i) {
+                ordered_indices.push(i);
+            }
+        }
+    }
+
+    let mut slots: Vec<Option<PlannedOperation>> = ops.into_iter().map(Some).collect();
+    let mut result = Vec::with_capacity(n);
+    for (step, idx) in ordered_indices.into_iter().enumerate() {
+        if let Some(mut op) = slots[idx].take() {
+            op.order = step + 1;
+            result.push(op);
+        }
+    }
+    (result, warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DiffPolicy;
+    use crate::diff::compare_schemas;
+    use crate::model::{ColumnDef, DatabaseEngine, ForeignKeyDef, TableDef};
+
+    #[test]
+    fn topological_sort_places_parent_table_before_child_table() {
+        let mut src = DatabaseSchema::empty(DatabaseEngine::Mssql, "dev");
+        let tgt = DatabaseSchema::empty(DatabaseEngine::Mssql, "prod");
+
+        // Child table alphabetically BEFORE parent table (`AA_CHILD` < `ZZ_PARENT`)
+        src.tables.push(TableDef {
+            schema: "dbo".into(),
+            name: "AA_CHILD".into(),
+            columns: vec![ColumnDef {
+                name: "PARENT_ID".into(),
+                ordinal: 1,
+                data_type: "bigint".into(),
+                max_length: Some(8),
+                precision: Some(19),
+                scale: Some(0),
+                nullable: false,
+                default_value: None,
+                is_identity: false,
+            }],
+            primary_key: None,
+            foreign_keys: vec![ForeignKeyDef {
+                name: "FK_CHILD_PARENT".into(),
+                columns: vec!["PARENT_ID".into()],
+                referenced_schema: "dbo".into(),
+                referenced_table: "ZZ_PARENT".into(),
+                referenced_columns: vec!["ID".into()],
+                on_delete: "NO_ACTION".into(),
+                on_update: "NO_ACTION".into(),
+            }],
+            constraints: vec![],
+        });
+        src.tables.push(TableDef {
+            schema: "dbo".into(),
+            name: "ZZ_PARENT".into(),
+            columns: vec![ColumnDef {
+                name: "ID".into(),
+                ordinal: 1,
+                data_type: "bigint".into(),
+                max_length: Some(8),
+                precision: Some(19),
+                scale: Some(0),
+                nullable: false,
+                default_value: None,
+                is_identity: true,
+            }],
+            primary_key: None,
+            foreign_keys: vec![],
+            constraints: vec![],
+        });
+
+        let report = compare_schemas(
+            "dev",
+            "prod",
+            false,
+            &src,
+            &tgt,
+            &DiffPolicy::default(),
+            &BTreeMap::new(),
+            None,
+        );
+        let plan = build_plan_with_dependencies(&report, Some(&src), &SafetyPolicy::default());
+        assert_eq!(plan.operations[0].object, "dbo.ZZ_PARENT");
+        assert_eq!(plan.operations[1].object, "dbo.AA_CHILD");
+        assert!(plan.cycle_warnings.is_empty());
     }
 }

@@ -1,0 +1,20 @@
+[package]
+name = "dbdrift-postgres"
+description = "Read-only PostgreSQL schema and programmable object inspector for Drift (dbdrift)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["postgres", "postgresql", "database", "schema", "diff"]
+categories = ["database", "development-tools"]
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+dbdrift-core = { version = "0.2.0", path = "../dbdrift-core" }
+sqlx.workspace = true
+tokio.workspace = true

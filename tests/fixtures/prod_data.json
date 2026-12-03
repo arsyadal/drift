@@ -1,0 +1,10 @@
+{
+  "environment": "prod",
+  "tables": {
+    "dbo.TB_M_PART": [
+      { "PART_NO": "PART-0001", "PART_NAME": "Bolt M8", "QTY": "100", "UPDATED_AT": "2026-01-12T10:00:00Z" },
+      { "PART_NO": "PART-0002", "PART_NAME": "Washer 8mm", "QTY": "48", "UPDATED_AT": "2026-01-12T10:05:00Z" },
+      { "PART_NO": "PART-0004", "PART_NAME": "Bracket Right", "QTY": "36", "UPDATED_AT": "2026-01-12T10:10:00Z" }
+    ]
+  }
+}

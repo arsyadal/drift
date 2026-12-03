@@ -20,6 +20,7 @@ pub enum ObjectKind {
     Function,
     Trigger,
     Sequence,
+    AgentJob,
 }
 
 impl ObjectKind {
@@ -32,6 +33,7 @@ impl ObjectKind {
             ObjectKind::Function => "function",
             ObjectKind::Trigger => "trigger",
             ObjectKind::Sequence => "sequence",
+            ObjectKind::AgentJob => "agent_job",
         }
     }
 
@@ -44,6 +46,9 @@ impl ObjectKind {
             "func" | "funcs" | "function" | "functions" => Some(ObjectKind::Function),
             "trigger" | "triggers" => Some(ObjectKind::Trigger),
             "seq" | "sequence" | "sequences" => Some(ObjectKind::Sequence),
+            "job" | "jobs" | "agent_job" | "agent_jobs" | "agent-job" | "agent-jobs" => {
+                Some(ObjectKind::AgentJob)
+            }
             _ => None,
         }
     }
@@ -69,6 +74,8 @@ pub struct DatabaseSchema {
     #[serde(default)]
     pub sequences: Vec<SequenceDef>,
     #[serde(default)]
+    pub agent_jobs: Vec<AgentJobDef>,
+    #[serde(default)]
     pub warnings: Vec<String>,
 }
 
@@ -85,6 +92,7 @@ impl DatabaseSchema {
             functions: Vec::new(),
             triggers: Vec::new(),
             sequences: Vec::new(),
+            agent_jobs: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -97,18 +105,31 @@ impl DatabaseSchema {
             table.foreign_keys.sort_by(|a, b| a.name.cmp(&b.name));
             table.constraints.sort_by(|a, b| a.name.cmp(&b.name));
         }
-        self.indexes
-            .sort_by(|a, b| (&a.schema, &a.table_name, &a.name).cmp(&(&b.schema, &b.table_name, &b.name)));
+        self.indexes.sort_by(|a, b| {
+            (&a.schema, &a.table_name, &a.name).cmp(&(&b.schema, &b.table_name, &b.name))
+        });
         self.procedures
             .sort_by(|a, b| (&a.schema, &a.name).cmp(&(&b.schema, &b.name)));
+        for p in &mut self.procedures {
+            p.parameters.sort_by_key(|param| param.ordinal);
+        }
         self.views
             .sort_by(|a, b| (&a.schema, &a.name).cmp(&(&b.schema, &b.name)));
         self.functions
             .sort_by(|a, b| (&a.schema, &a.name).cmp(&(&b.schema, &b.name)));
-        self.triggers
-            .sort_by(|a, b| (&a.schema, &a.table_name, &a.name).cmp(&(&b.schema, &b.table_name, &b.name)));
+        for f in &mut self.functions {
+            f.parameters.sort_by_key(|param| param.ordinal);
+        }
+        self.triggers.sort_by(|a, b| {
+            (&a.schema, &a.table_name, &a.name).cmp(&(&b.schema, &b.table_name, &b.name))
+        });
         self.sequences
             .sort_by(|a, b| (&a.schema, &a.name).cmp(&(&b.schema, &b.name)));
+        self.agent_jobs.sort_by(|a, b| a.name.cmp(&b.name));
+        for job in &mut self.agent_jobs {
+            job.steps.sort_by_key(|s| s.step_id);
+            job.schedules.sort_by(|a, b| a.name.cmp(&b.name));
+        }
     }
 
     pub fn total_objects(&self) -> usize {
@@ -119,6 +140,7 @@ impl DatabaseSchema {
             + self.functions.len()
             + self.triggers.len()
             + self.sequences.len()
+            + self.agent_jobs.len()
     }
 }
 
@@ -198,12 +220,24 @@ pub struct IndexColumn {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParameterDef {
+    pub name: String,
+    pub ordinal: i32,
+    pub data_type: String,
+    pub max_length: Option<i32>,
+    #[serde(default)]
+    pub is_output: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgrammableObject {
     pub schema: String,
     pub name: String,
     pub definition: Option<String>,
     #[serde(default = "default_true")]
     pub definition_accessible: bool,
+    #[serde(default)]
+    pub parameters: Vec<ParameterDef>,
     #[serde(default)]
     pub options: BTreeMap<String, String>,
 }
@@ -228,6 +262,38 @@ pub struct SequenceDef {
     pub start_value: String,
     pub increment: String,
     pub is_cycling: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentJobDef {
+    pub name: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<AgentJobStepDef>,
+    #[serde(default)]
+    pub schedules: Vec<AgentJobScheduleDef>,
+    #[serde(default = "default_true")]
+    pub accessible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentJobStepDef {
+    pub step_id: i32,
+    pub step_name: String,
+    pub subsystem: String,
+    pub database_name: Option<String>,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentJobScheduleDef {
+    pub name: String,
+    pub enabled: bool,
+    pub freq_type: i32,
+    pub freq_interval: i32,
+    pub active_start_time: i32,
 }
 
 fn default_true() -> bool {

@@ -1,0 +1,17 @@
+[package]
+name = "dbdrift-report"
+description = "Standalone air-gapped HTML and Markdown report exporters for Drift (dbdrift) schema and data comparisons."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["database", "report", "html", "markdown", "diff"]
+categories = ["database", "development-tools"]
+
+[dependencies]
+dbdrift-core = { version = "0.2.0", path = "../dbdrift-core" }
+dbdrift-data = { version = "0.2.0", path = "../dbdrift-data" }
+similar.workspace = true

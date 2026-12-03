@@ -1,15 +1,17 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use chrono::Utc;
-use dbdrift_core::adapter::{ConnectionStatus, DatabaseInspector};
+use dbdrift_core::adapter::{ConnectionStatus, DatabaseApplier, DatabaseInspector};
 use dbdrift_core::config::SafetyPolicy;
 use dbdrift_core::model::{
-    ColumnDef, ConstraintDef, DatabaseEngine, DatabaseSchema, ForeignKeyDef, IndexColumn, IndexDef,
-    PrimaryKeyDef, ProgrammableObject, SequenceDef, TableDef, TriggerDef,
+    AgentJobDef, AgentJobScheduleDef, AgentJobStepDef, ColumnDef, ConstraintDef, DatabaseEngine,
+    DatabaseSchema, ForeignKeyDef, IndexColumn, IndexDef, ParameterDef, PrimaryKeyDef,
+    ProgrammableObject, SequenceDef, TableDef, TriggerDef,
 };
+use dbdrift_data::{DataDiffSpec, DataReader, DataRow, ReadConsistency};
 use std::collections::BTreeMap;
 use std::time::Duration;
-use tiberius::{Client, Config, EncryptionLevel};
+use tiberius::{Client, ColumnData, Config, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
@@ -51,6 +53,113 @@ impl MssqlInspector {
             .map_err(|e| anyhow!("SQL Server authentication or TLS handshake failed: {e}"))?;
 
         Ok(client)
+    }
+
+    async fn inspect_agent_jobs(
+        &self,
+        client: &mut Client<Compat<TcpStream>>,
+        timeout: Duration,
+    ) -> (Vec<AgentJobDef>, Option<String>) {
+        let jobs_sql = r#"
+            SELECT
+                j.name AS job_name,
+                CAST(j.enabled AS BIT) AS is_enabled,
+                j.description,
+                CAST(s.step_id AS INT) AS step_id,
+                s.step_name,
+                s.subsystem,
+                s.database_name,
+                s.command
+            FROM msdb.dbo.sysjobs j
+            LEFT JOIN msdb.dbo.sysjobsteps s ON j.job_id = s.job_id
+            ORDER BY j.name, s.step_id
+        "#;
+
+        let rows = {
+            let stream = match tokio::time::timeout(timeout, client.simple_query(jobs_sql)).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(_)) => {
+                    return (
+                        Vec::new(),
+                        Some(
+                            "Skipping SQL Server Agent Jobs: principal lacks read permission on msdb.dbo.sysjobs."
+                                .to_string(),
+                        ),
+                    );
+                }
+                Err(_) => {
+                    return (
+                        Vec::new(),
+                        Some("Timed out inspecting msdb SQL Server Agent Jobs.".to_string()),
+                    );
+                }
+            };
+
+            match stream.into_first_result().await {
+                Ok(r) => r,
+                Err(_) => {
+                    return (
+                        Vec::new(),
+                        Some("Could not read SQL Server Agent Jobs from msdb.".to_string()),
+                    );
+                }
+            }
+        };
+
+        let mut job_map: BTreeMap<String, AgentJobDef> = BTreeMap::new();
+        for row in rows {
+            let job_name = row.get::<&str, _>("job_name").unwrap_or_default().to_string();
+            let entry = job_map.entry(job_name.clone()).or_insert_with(|| AgentJobDef {
+                name: job_name,
+                enabled: row.get::<bool, _>("is_enabled").unwrap_or(false),
+                description: row.get::<&str, _>("description").map(ToString::to_string),
+                steps: Vec::new(),
+                schedules: Vec::new(),
+                accessible: true,
+            });
+            if let Some(step_id) = row.get::<i32, _>("step_id") {
+                entry.steps.push(AgentJobStepDef {
+                    step_id,
+                    step_name: row.get::<&str, _>("step_name").unwrap_or_default().to_string(),
+                    subsystem: row.get::<&str, _>("subsystem").unwrap_or("TSQL").to_string(),
+                    database_name: row.get::<&str, _>("database_name").map(ToString::to_string),
+                    command: row.get::<&str, _>("command").unwrap_or_default().to_string(),
+                });
+            }
+        }
+
+        // Job schedules (best effort if readable)
+        let sched_sql = r#"
+            SELECT
+                j.name AS job_name,
+                sc.name AS sched_name,
+                CAST(sc.enabled AS BIT) AS is_enabled,
+                CAST(sc.freq_type AS INT) AS freq_type,
+                CAST(sc.freq_interval AS INT) AS freq_interval,
+                CAST(sc.active_start_time AS INT) AS active_start_time
+            FROM msdb.dbo.sysjobs j
+            INNER JOIN msdb.dbo.sysjobschedules js ON j.job_id = js.job_id
+            INNER JOIN msdb.dbo.sysschedules sc ON js.schedule_id = sc.schedule_id
+            ORDER BY j.name, sc.name
+        "#;
+        if let Ok(Ok(stream)) = tokio::time::timeout(timeout, client.simple_query(sched_sql)).await {
+            if let Ok(srows) = stream.into_first_result().await {
+                for row in srows {
+                    let jname = row.get::<&str, _>("job_name").unwrap_or_default();
+                    if let Some(job) = job_map.get_mut(jname) {
+                        job.schedules.push(AgentJobScheduleDef {
+                            name: row.get::<&str, _>("sched_name").unwrap_or_default().to_string(),
+                            enabled: row.get::<bool, _>("is_enabled").unwrap_or(false),
+                            freq_type: row.get::<i32, _>("freq_type").unwrap_or(0),
+                            freq_interval: row.get::<i32, _>("freq_interval").unwrap_or(0),
+                            active_start_time: row.get::<i32, _>("active_start_time").unwrap_or(0),
+                        });
+                    }
+                }
+            }
+        }
+
+        (job_map.into_values().collect(), None)
     }
 }
 
@@ -121,6 +230,7 @@ impl DatabaseInspector for MssqlInspector {
             functions: Vec::new(),
             triggers: Vec::new(),
             sequences: Vec::new(),
+            agent_jobs: Vec::new(),
             warnings: status.warnings,
         };
 
@@ -345,13 +455,15 @@ impl DatabaseInspector for MssqlInspector {
 
         schema.tables = table_map.into_values().collect();
 
-        // 5. Stored procedures, Views, Functions via sys.sql_modules
+        // 5. Stored procedures, Views, Functions + module options via sys.sql_modules
         let prog_sql = r#"
             SELECT
                 s.name AS schema_name,
                 o.name AS object_name,
                 RTRIM(o.type) AS object_type,
-                m.definition
+                m.definition,
+                m.uses_ansi_nulls,
+                m.uses_quoted_identifier
             FROM sys.objects o
             INNER JOIN sys.schemas s ON o.schema_id = s.schema_id
             LEFT JOIN sys.sql_modules m ON o.object_id = m.object_id
@@ -365,15 +477,65 @@ impl DatabaseInspector for MssqlInspector {
             .into_first_result()
             .await?;
 
+        // Parameters for procedures and functions
+        let param_sql = r#"
+            SELECT
+                s.name AS schema_name,
+                o.name AS object_name,
+                p.name AS param_name,
+                CAST(p.parameter_id AS INT) AS ordinal,
+                ty.name AS data_type,
+                CAST(p.max_length AS INT) AS max_length,
+                p.is_output
+            FROM sys.parameters p
+            INNER JOIN sys.objects o ON p.object_id = o.object_id
+            INNER JOIN sys.schemas s ON o.schema_id = s.schema_id
+            INNER JOIN sys.types ty ON p.user_type_id = ty.user_type_id
+            WHERE o.is_ms_shipped = 0 AND p.parameter_id > 0
+            ORDER BY s.name, o.name, p.parameter_id
+        "#;
+        let mut param_map: BTreeMap<(String, String), Vec<ParameterDef>> = BTreeMap::new();
+        if let Ok(Ok(stream)) = tokio::time::timeout(timeout, client.simple_query(param_sql)).await {
+            if let Ok(prows) = stream.into_first_result().await {
+                for row in prows {
+                    let key = (
+                        row.get::<&str, _>("schema_name").unwrap_or("dbo").to_string(),
+                        row.get::<&str, _>("object_name").unwrap_or_default().to_string(),
+                    );
+                    param_map.entry(key).or_default().push(ParameterDef {
+                        name: row.get::<&str, _>("param_name").unwrap_or_default().to_string(),
+                        ordinal: row.get::<i32, _>("ordinal").unwrap_or(0),
+                        data_type: row.get::<&str, _>("data_type").unwrap_or_default().to_string(),
+                        max_length: row.get::<i32, _>("max_length"),
+                        is_output: row.get::<bool, _>("is_output").unwrap_or(false),
+                    });
+                }
+            }
+        }
+
         for row in prog_rows {
             let obj_type = row.get::<&str, _>("object_type").unwrap_or_default();
+            let schema_name = row.get::<&str, _>("schema_name").unwrap_or("dbo").to_string();
+            let obj_name = row.get::<&str, _>("object_name").unwrap_or_default().to_string();
             let definition = row.get::<&str, _>("definition").map(ToString::to_string);
+            let mut options = BTreeMap::new();
+            if let Some(ansi) = row.get::<bool, _>("uses_ansi_nulls") {
+                options.insert("ansi_nulls".to_string(), ansi.to_string());
+            }
+            if let Some(qi) = row.get::<bool, _>("uses_quoted_identifier") {
+                options.insert("quoted_identifier".to_string(), qi.to_string());
+            }
+            let parameters = param_map
+                .remove(&(schema_name.clone(), obj_name.clone()))
+                .unwrap_or_default();
+
             let obj = ProgrammableObject {
-                schema: row.get::<&str, _>("schema_name").unwrap_or("dbo").to_string(),
-                name: row.get::<&str, _>("object_name").unwrap_or_default().to_string(),
+                schema: schema_name,
+                name: obj_name,
                 definition_accessible: definition.is_some(),
                 definition,
-                options: BTreeMap::new(),
+                parameters,
+                options,
             };
             match obj_type {
                 "P" => schema.procedures.push(obj),
@@ -450,7 +612,131 @@ impl DatabaseInspector for MssqlInspector {
             });
         }
 
+        // 8. SQL Server Agent Jobs (optional, requires msdb read access)
+        let (jobs, job_warn) = self.inspect_agent_jobs(&mut client, timeout).await;
+        schema.agent_jobs = jobs;
+        if let Some(w) = job_warn {
+            schema.warnings.push(w);
+        }
+
         schema.sort_deterministic();
         Ok(schema)
+    }
+}
+
+#[async_trait]
+impl DatabaseApplier for MssqlInspector {
+    async fn execute_batch(&self, statements: &[String]) -> Result<usize> {
+        let mut client = self.connect().await?;
+        let timeout = Duration::from_secs(self.safety.query_timeout_seconds);
+        let mut executed = 0usize;
+        for stmt in statements {
+            let trimmed = stmt.trim();
+            if trimmed.is_empty() || trimmed.starts_with("--") {
+                continue;
+            }
+            tokio::time::timeout(timeout, client.simple_query(trimmed))
+                .await
+                .context("timed out executing SQL statement")??
+                .into_results()
+                .await?;
+            executed += 1;
+        }
+        Ok(executed)
+    }
+}
+
+fn quote_mssql_ident(part: &str) -> String {
+    format!("[{}]", part.replace(']', "]]"))
+}
+
+fn quote_mssql_table(table: &str) -> String {
+    table
+        .split('.')
+        .map(quote_mssql_ident)
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn column_data_to_string(data: &ColumnData<'_>) -> Option<String> {
+    match data {
+        ColumnData::U8(v) => v.map(|x| x.to_string()),
+        ColumnData::I16(v) => v.map(|x| x.to_string()),
+        ColumnData::I32(v) => v.map(|x| x.to_string()),
+        ColumnData::I64(v) => v.map(|x| x.to_string()),
+        ColumnData::F32(v) => v.map(|x| x.to_string()),
+        ColumnData::F64(v) => v.map(|x| x.to_string()),
+        ColumnData::Bit(v) => v.map(|x| x.to_string()),
+        ColumnData::String(v) => v.as_ref().map(|x| x.to_string()),
+        ColumnData::Guid(v) => v.map(|x| x.to_string()),
+        ColumnData::Numeric(v) => v.map(|x| x.to_string()),
+        ColumnData::Binary(v) => v
+            .as_ref()
+            .map(|bytes| bytes.iter().map(|b| format!("{b:02x}")).collect()),
+        other => Some(format!("{other:?}")),
+    }
+}
+
+#[async_trait]
+impl DataReader for MssqlInspector {
+    fn consistency(&self) -> ReadConsistency {
+        ReadConsistency::BestEffortRead
+    }
+
+    async fn fetch_chunk(
+        &self,
+        spec: &DataDiffSpec,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<DataRow>> {
+        let mut client = self.connect().await?;
+        let timeout = Duration::from_secs(self.safety.query_timeout_seconds);
+
+        let order_by: String = spec
+            .key_columns
+            .iter()
+            .map(|c| format!("{} ASC", quote_mssql_ident(c)))
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let where_sql = spec
+            .where_clause
+            .as_deref()
+            .map(|w| format!("WHERE {w}"))
+            .unwrap_or_default();
+
+        let sql = format!(
+            "SELECT * FROM {} {} ORDER BY {} OFFSET {} ROWS FETCH NEXT {} ROWS ONLY",
+            quote_mssql_table(&spec.table),
+            where_sql,
+            order_by,
+            offset,
+            limit
+        );
+
+        let rows = tokio::time::timeout(timeout, client.simple_query(sql))
+            .await
+            .context("timed out fetching SQL Server data chunk")??
+            .into_first_result()
+            .await?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut cols = BTreeMap::new();
+            let col_names: Vec<String> = row.columns().iter().map(|c| c.name().to_string()).collect();
+            for (idx, data) in row.into_iter().enumerate() {
+                if let Some(name) = col_names.get(idx) {
+                    cols.insert(name.clone(), column_data_to_string(&data));
+                }
+            }
+            let key: Vec<String> = spec
+                .key_columns
+                .iter()
+                .map(|k| cols.get(k).cloned().flatten().unwrap_or_default())
+                .collect();
+            out.push(DataRow { key, columns: cols });
+        }
+
+        Ok(out)
     }
 }

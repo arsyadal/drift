@@ -1,37 +1,32 @@
 # Drift Development Roadmap
 
-## v0.1 — Core MVP
+## v0.1 — Core MVP ✅
 - SQL Server read-only connection & permission check (`drift connect`)
 - Schema & programmable object metadata inspection (`drift inspect`)
 - Deterministic diff engine (`ADDED`, `REMOVED`, `MODIFIED`, `IDENTICAL`, `UNKNOWN`)
-- Conservative SQL normalizer for stored procedures, views, functions, triggers
-- Environment reference mapping
+- Conservative SQL normalizer & environment reference mapping
 - Local JSON schema snapshots & offline diff (`drift snapshot`, `drift diff`, `drift verify`)
-- Preliminary read-only deployment plan preview (`drift plan`)
 - Terminal & JSON reports with CI exit codes
 
-## v0.2 — Deployment Intelligence
-- Object dependency graph & topological ordering
-- Reviewable SQL synchronization script generation
-- Enhanced risk assessment & safety rules
+## v0.2 — Deployment Intelligence, Data Diff, TUI & Multi-DB ✅
+- Topological dependency graph (FK, index, trigger ordering + cycle detection)
+- Forward synchronization SQL script & best-effort rollback script generation (`drift plan --sql --rollback`)
+- SQL Server Agent Jobs (`msdb`) comparison + procedure parameters & module options
+- Memory-bounded streaming row comparison & deterministic SHA-256 hashing (`dbdrift-data`, `drift data diff`)
+- Standalone air-gapped HTML & Markdown report exporters (`dbdrift-report`, `drift export`)
+- Interactive Ratatui TUI with side-by-side SQL diff, search, and filters (`dbdrift-tui`, `drift tui`)
+- PostgreSQL & MySQL/MariaDB adapters (`dbdrift-postgres`, `dbdrift-mysql`)
+- Controlled non-production apply with strict safety guards (`drift apply`)
+- Reproducible Criterion benchmark suite (1,000-object diff)
 
-## v0.3 — Data Intelligence
-- Opt-in row comparison with primary/composite keys
-- Chunked streaming & deterministic SHA-256 row hashing
-- Filtered comparisons & column exclusions
-- Value redaction in reports by default
+## v1.0 — Production-Grade Hardening (Next)
+- Live Testcontainers integration tests against SQL Server, PostgreSQL, and MySQL containers
+- External security review & extended regression fixtures
+- Pre-built cross-platform release binaries via GitHub Releases (`cargo-dist`)
 
-## v0.4 — Developer Experience
-- Interactive TUI with Ratatui (side-by-side diff, search, status filters)
-- HTML & Markdown report exporters
-- Git integration
-
-## v0.5 — Multi-Database
-- PostgreSQL and MySQL adapters
-- Adapter SDK
-- Controlled non-production apply
-
-## v1.0 — Production-Grade Release
-- Security review & regression suite
-- Reproducible Criterion benchmarks
-- Cross-platform binary distribution (Windows, macOS, Linux)
+## Post-v1.0 Ideas
+- `Drift Watch` (scheduled drift detection)
+- `Drift Mask` (PII anonymization when syncing down to DEV)
+- `Drift MCP` (read-only Model Context Protocol server for AI coding agents)
+- `Drift Policy` (policy-as-code deployment gates)
+- `Drift Desktop` (optional Tauri GUI)

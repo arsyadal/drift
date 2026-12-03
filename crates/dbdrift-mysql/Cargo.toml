@@ -1,0 +1,20 @@
+[package]
+name = "dbdrift-mysql"
+description = "Read-only MySQL and MariaDB schema and routine inspector for Drift (dbdrift)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["mysql", "mariadb", "database", "schema", "diff"]
+categories = ["database", "development-tools"]
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+dbdrift-core = { version = "0.2.0", path = "../dbdrift-core" }
+sqlx.workspace = true
+tokio.workspace = true

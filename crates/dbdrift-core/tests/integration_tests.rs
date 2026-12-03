@@ -1,11 +1,12 @@
 use dbdrift_core::config::{DiffPolicy, DriftConfig, SafetyPolicy};
 use dbdrift_core::diff::{compare_schemas, DiffStatus};
 use dbdrift_core::model::{
-    ColumnDef, DatabaseEngine, DatabaseSchema, IndexColumn, IndexDef, ObjectKind, PrimaryKeyDef,
-    ProgrammableObject, TableDef,
+    AgentJobDef, AgentJobStepDef, ColumnDef, DatabaseEngine, DatabaseSchema, IndexColumn, IndexDef,
+    ObjectKind, PrimaryKeyDef, ProgrammableObject, TableDef,
 };
-use dbdrift_core::planner::{build_plan, RiskLevel};
+use dbdrift_core::planner::{build_plan_with_dependencies, RiskLevel};
 use dbdrift_core::snapshot::SchemaSnapshot;
+use dbdrift_core::sqlgen::generate_scripts;
 use std::collections::BTreeMap;
 
 fn synthetic_dev_schema() -> DatabaseSchema {
@@ -85,6 +86,7 @@ fn synthetic_dev_schema() -> DatabaseSchema {
             "CREATE PROCEDURE dbo.SP_REGISTER_ORDER AS SELECT o.QTY FROM dbo.TB_ORDER o LEFT JOIN dbo.TB_PART p ON o.ORDER_ID = p.PART_NO;".into(),
         ),
         definition_accessible: true,
+        parameters: vec![],
         options: BTreeMap::new(),
     });
     schema.procedures.push(ProgrammableObject {
@@ -94,6 +96,7 @@ fn synthetic_dev_schema() -> DatabaseSchema {
             "CREATE PROCEDURE dbo.SP_PROCESS_ORDER AS UPDATE dbo.TB_ORDER SET QTY = 1 WHERE ORDER_ID = 1;".into(),
         ),
         definition_accessible: true,
+        parameters: vec![],
         options: BTreeMap::new(),
     });
     schema.views.push(ProgrammableObject {
@@ -101,6 +104,7 @@ fn synthetic_dev_schema() -> DatabaseSchema {
         name: "VW_ORDER_SUMMARY".into(),
         definition: Some("CREATE VIEW dbo.VW_ORDER_SUMMARY AS SELECT COUNT(*) AS CNT FROM dbo.TB_ORDER;".into()),
         definition_accessible: true,
+        parameters: vec![],
         options: BTreeMap::new(),
     });
     schema
@@ -214,7 +218,7 @@ fn deployment_plan_blocks_destructive_drops_by_default() {
         &BTreeMap::new(),
         None,
     );
-    let plan = build_plan(&report, &SafetyPolicy::default());
+    let plan = build_plan_with_dependencies(&report, Some(&dev), &SafetyPolicy::default());
 
     assert!(plan.preview_only);
     assert_eq!(plan.blocked_count, 1);
@@ -225,6 +229,62 @@ fn deployment_plan_blocks_destructive_drops_by_default() {
         .unwrap();
     assert_eq!(drop_op.risk, RiskLevel::Blocked);
     assert!(drop_op.blocked);
+
+    // Verify forward & rollback SQL generation
+    let scripts = generate_scripts(&plan, &dev, &prod);
+    assert!(scripts.forward_sql.contains("CREATE NONCLUSTERED INDEX [IX_ORDER_STATUS]"));
+    assert!(scripts.forward_sql.contains("CREATE OR ALTER PROCEDURE dbo.SP_REGISTER_ORDER"));
+    assert!(scripts.forward_sql.contains("[BLOCKED BY SAFETY POLICY]"));
+    assert!(scripts.rollback_sql.contains("DROP INDEX [IX_ORDER_STATUS]"));
+    assert!(scripts.rollback_sql.contains("INNER JOIN"));
+}
+
+#[test]
+fn agent_job_differences_are_detected() {
+    let mut dev = DatabaseSchema::empty(DatabaseEngine::Mssql, "dev");
+    let mut prod = DatabaseSchema::empty(DatabaseEngine::Mssql, "prod");
+
+    dev.agent_jobs.push(AgentJobDef {
+        name: "JOB_NIGHTLY_ORDER_SYNC".into(),
+        enabled: true,
+        description: Some("Sync orders".into()),
+        steps: vec![AgentJobStepDef {
+            step_id: 1,
+            step_name: "Run SP".into(),
+            subsystem: "TSQL".into(),
+            database_name: Some("app_orders".into()),
+            command: "EXEC dbo.SP_PROCESS_ORDER @Mode = 'FULL'".into(),
+        }],
+        schedules: vec![],
+        accessible: true,
+    });
+    prod.agent_jobs.push(AgentJobDef {
+        name: "JOB_NIGHTLY_ORDER_SYNC".into(),
+        enabled: true,
+        description: Some("Sync orders".into()),
+        steps: vec![AgentJobStepDef {
+            step_id: 1,
+            step_name: "Run SP".into(),
+            subsystem: "TSQL".into(),
+            database_name: Some("app_orders".into()),
+            command: "EXEC dbo.SP_PROCESS_ORDER @Mode = 'DELTA'".into(),
+        }],
+        schedules: vec![],
+        accessible: true,
+    });
+
+    let report = compare_schemas(
+        "dev",
+        "prod",
+        true,
+        &dev,
+        &prod,
+        &DiffPolicy::default(),
+        &BTreeMap::new(),
+        Some(&[ObjectKind::AgentJob]),
+    );
+    assert_eq!(report.summary.modified, 1);
+    assert_eq!(report.objects[0].kind, ObjectKind::AgentJob);
 }
 
 #[test]
